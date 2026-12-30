@@ -154,6 +154,9 @@ struct WgTunnel {
     int pending_response_len;
     bool pending_cookie;
 
+    int unanswered; /* Handshakes in a row the peer left unanswered. */
+    bool cancelled;
+
     struct sockaddr_in recv_src;
     bool recv_src_valid;
 

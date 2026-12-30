@@ -17,3 +17,9 @@ Add `-DWG_CHACHA20_4BLOCK=0` to compare the previous one-block path.
 The test checks ChaCha20 output against Monocypher, AEAD tags and tampering,
 varied lengths and alignment, and in-place encrypt/decrypt. Its throughput
 figures are host microbenchmarks, not Switch CPU measurements.
+
+# Unanswered handshakes
+
+`tests/host/run.sh` runs a tunnel against a stand-in peer, on an ARM64 host with
+Clang: silence is counted, an answer clears the count, and stopping or
+cancelling does not wait for the tries that are left.

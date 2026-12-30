@@ -167,6 +167,14 @@ static void wg_send_keepalive(WgTunnel* tun) {
     tun->last_sent = wg_time_now();
 }
 
+static bool wg_cancelled(WgTunnel* tun) {
+    return __atomic_load_n(&tun->cancelled, __ATOMIC_ACQUIRE);
+}
+
+static void wg_note_unanswered(WgTunnel* tun) {
+    __atomic_add_fetch(&tun->unanswered, 1, __ATOMIC_ACQ_REL);
+}
+
 int wg_connect(WgTunnel* tun) {
     if (!tun)
         return WG_ERR_INVALID_CONFIG;
@@ -186,7 +194,7 @@ int wg_connect(WgTunnel* tun) {
     uint8_t recv_buf[256];
 
     int err = WG_ERR_TIMEOUT;
-    for (int attempt = 0; attempt < WG_MAX_TIMER_HANDSHAKES; attempt++) {
+    for (int attempt = 0; attempt < WG_MAX_TIMER_HANDSHAKES && !wg_cancelled(tun); attempt++) {
         wg_log("connect: attempt %d", attempt + 1);
 
         err = wg_handshake_init(tun, &init_msg, &state);
@@ -206,7 +214,7 @@ int wg_connect(WgTunnel* tun) {
 
         int64_t remaining_ms = (int64_t)WG_REKEY_TIMEOUT * 1000 + wg_jitter_ms();
         int received = WG_ERR_TIMEOUT;
-        while (remaining_ms > 0) {
+        while (remaining_ms > 0 && !wg_cancelled(tun)) {
             received = wg_socket_recv(tun, recv_buf, sizeof(recv_buf), 10);
             remaining_ms -= 10;
             if (received >= 0)
@@ -272,7 +280,7 @@ int wg_rekey(WgTunnel* tun) {
     wg_log("rekey: starting (old_idx=%08x)", tun->session.local_index);
 
     int err = WG_ERR_TIMEOUT;
-    for (int attempt = 0; attempt < WG_MAX_TIMER_HANDSHAKES; attempt++) {
+    for (int attempt = 0; attempt < WG_MAX_TIMER_HANDSHAKES && !wg_cancelled(tun); attempt++) {
         tun->pending_response_len = 0;
         tun->pending_cookie = false;
 
@@ -288,12 +296,13 @@ int wg_rekey(WgTunnel* tun) {
         wg_mutex_unlock(&tun->send_mutex);
 
         if (sent < 0) {
+            wg_note_unanswered(tun);
             err = WG_ERR_SOCKET;
             break;
         }
 
         int64_t remaining_ms = (int64_t)WG_REKEY_TIMEOUT * 1000 + wg_jitter_ms();
-        while (remaining_ms > 0) {
+        while (remaining_ms > 0 && !wg_cancelled(tun)) {
             if (tun->pending_response_len > 0 || tun->pending_cookie)
                 break;
             wg_sleep_ms(10);
@@ -310,6 +319,7 @@ int wg_rekey(WgTunnel* tun) {
 
         if (tun->pending_response_len == 0) {
             wg_log("rekey: timeout attempt %d", attempt + 1);
+            wg_note_unanswered(tun);
             err = WG_ERR_TIMEOUT;
             crypto_wipe(&state, sizeof(state));
             crypto_wipe(&init_msg, sizeof(init_msg));
@@ -327,6 +337,7 @@ int wg_rekey(WgTunnel* tun) {
         err = wg_handshake_response(tun, response, &state);
         if (err == WG_OK) {
             wg_log("rekey: success");
+            __atomic_store_n(&tun->unanswered, 0, __ATOMIC_RELEASE);
             break;
         }
         wg_log("rekey: response failed (%d) attempt %d", err, attempt + 1);
@@ -626,6 +637,7 @@ void wg_stop(WgTunnel* tun) {
     if (!tun || !tun->running)
         return;
 
+    wg_cancel(tun);
     wg_stop_cond_signal(&tun->stop_cond);
 
     wg_thread_join(&tun->recv_thread, NULL);
@@ -794,6 +806,15 @@ int wg_key_to_base64(char* base64, size_t len, const uint8_t key[WG_KEY_LEN]) {
     base64[out_idx] = '\0';
 
     return 0;
+}
+
+int wg_get_unanswered(WgTunnel* tun) {
+    return tun ? __atomic_load_n(&tun->unanswered, __ATOMIC_ACQUIRE) : 0;
+}
+
+void wg_cancel(WgTunnel* tun) {
+    if (tun)
+        __atomic_store_n(&tun->cancelled, true, __ATOMIC_RELEASE);
 }
 
 uint32_t wg_get_session_index(WgTunnel* tun) {

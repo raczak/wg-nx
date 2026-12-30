@@ -72,6 +72,15 @@ void wg_generate_keypair(uint8_t private_key[WG_KEY_LEN], uint8_t public_key[WG_
 int wg_rekey(WgTunnel* tun);
 uint32_t wg_get_session_index(WgTunnel* tun);
 
+/* Handshakes in a row that got no answer, or could not even be sent. A live
+ * tunnel answers the first one; a few in a row mean nothing gets through, long
+ * before the session keys expire. */
+int wg_get_unanswered(WgTunnel* tun);
+
+/* Makes a wg_connect or rekey in progress give up at once. Callable from any
+ * thread; the tunnel can only be stopped and closed afterwards. */
+void wg_cancel(WgTunnel* tun);
+
 void wg_set_log_callback(void (*func)(const char* msg));
 
 #endif
